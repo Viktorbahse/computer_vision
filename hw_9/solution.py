@@ -29,11 +29,17 @@ class MyLoss(nn.Module):
         super().__init__()
 
     def forward(self, logits, targets):
-        loss = nn.functional.binary_cross_entropy_with_logits(logits, targets, reduction='none')
+        valid = targets >= 0
+        targets_safe = torch.where(valid, targets, torch.zeros_like(targets))
+        loss = nn.functional.binary_cross_entropy_with_logits(logits, targets_safe, reduction='none')
         p = torch.sigmoid(logits)
-        temp = p*targets +(1-p)*(1-targets)
-        focal = ((0.25*targets + (1-0.25)*(1-targets))* (1 - temp).pow(2) * loss).mean()
-        dice = 1.0 - (2 * (p * targets).sum() + 1e-6) / (p.sum() + targets.sum() + 1e-6)
+        temp = p * targets_safe + (1-p) * (1 - targets_safe)
+        focal = ((0.25 * targets_safe + 0.75 * (1-targets_safe))* (1-temp).pow(2)* loss)
+        valid_f = valid.float()
+        focal = (focal * valid_f).sum()/valid_f.sum().clamp_min(1.0)
+        p_v = p*valid_f
+        t_v = targets_safe*valid_f
+        dice = 1.0-(2*(p_v*t_v).sum() + 1e-6)/(p_v.sum()+t_v.sum()+1e-6)
         return 0.5*(focal+dice)
 
 class ConvNext(nn.Module):
@@ -407,6 +413,7 @@ class ISTrainer:
         self.device = cfg.device
         self.net = model.to(self.device)
         self.optim = torch.optim.AdamW(self.net.parameters(), lr=3e-4)
+        self.scaler = torch.amp.GradScaler("cuda", enabled=True) 
 
         self.ema = AveragedModel(self.net, avg_fn=self.ema_avg, use_buffers=True).to(self.device)
 
@@ -449,14 +456,14 @@ class ISTrainer:
         for i, batch_data in enumerate(tbar):
             global_step = epoch * len(self.train_data) + i
 
-            loss, splitted_batch_data, outputs = self.batch_forward(batch_data, epoch=epoch)
-
+            with torch.amp.autocast("cuda", dtype=torch.float16):
+                loss, splitted_batch_data, outputs = self.batch_forward(batch_data, epoch=epoch)
             self.optim.zero_grad()
-            loss.backward()
-            self.optim.step()
+            self.scaler.scale(loss).backward()
+            self.scaler.step(self.optim)
+            self.scaler.update()
             self.ema.update_parameters(self.net)
             self.scheduler.step()
-
             train_loss += loss.item()
 
             if (
@@ -757,7 +764,7 @@ def train_segmentation():
     )
 
     trainset = CocoLvisDataset(
-        "./COCO_LVIS", 
+        "/kaggle/input/datasets/viktorbah76/coco-hw-9/COCO_LVIS", 
         split="train",
         augmentator=train_augmentator,
         min_object_area=1000,
@@ -767,7 +774,7 @@ def train_segmentation():
     )
 
     valset = CocoLvisDataset(
-        "./COCO_LVIS",
+        "/kaggle/input/datasets/viktorbah76/coco-hw-9/COCO_LVIS",
         split="val",
         augmentator=val_augmentator,
         min_object_area=1000,
