@@ -432,7 +432,7 @@ class ISTrainer:
                 self.net.freeze(freeze=True)
             else:
                 self.net.freeze(freeze=False)
-            self.training(epoch)
+            #self.training(epoch)
             if validation:
                 self.validation(epoch)
 
@@ -471,17 +471,21 @@ class ISTrainer:
         if epoch % self.checkpoint_interval == 0:
             save_checkpoint(self.net, self.cfg.CHECKPOINTS_PATH, epoch=epoch)
 
-    def culculate_iou3(self, predictor, img, mask):
-        cliker = Clicker(gt_mask=mask)
-        pred_mask = np.zeros_like(mask)
+    def calculate_iou3(self, predictor, img, mask):
+        gt_mask = (mask == 1)                       
+        clicker = Clicker(gt_mask=gt_mask)
+        pred_mask = np.zeros_like(gt_mask)         
         with torch.no_grad():
             predictor.set_input_image(img)
             for _ in range(3):
-                cliker.make_next_click(pred_mask)
-                probs = predictor.get_prediction(cliker)
-                pred_mask = probs > 0.5
-        bool_mask = mask == 1
-        return (pred_mask & bool_mask).sum() / (pred_mask | bool_mask).sum()
+                clicker.make_next_click(pred_mask)
+                probs = predictor.get_prediction(clicker)
+                pred_mask = probs > 0.5     
+
+        union = (pred_mask | gt_mask).sum()
+        if union == 0:
+            return None   
+        return (pred_mask & gt_mask).sum() / union
 
 
     def validation(self, epoch):
@@ -505,13 +509,15 @@ class ISTrainer:
             for j in range(imgs.size(0)):
                 img = imgs[j,:3].detach().cpu().permute(1,2,0).numpy()
                 mask = masks[j,0].detach().cpu().numpy()
-                iou3+=self.culculate_iou3(predictor, img, mask)
-                n+=1
+                iou = self.calculate_iou3(predictor, img, mask)
+                if iou is not None:
+                    iou3 += self.calculate_iou3(predictor, img, mask)
+                    n+=1
 
 
-            tbar.set_description(f"Epoch {epoch}, validation loss: {val_loss/(i + 1):.4f}, IoU@3: {iou3/n}")
+            tbar.set_description(f"Epoch {epoch}, validation loss: {val_loss/(i + 1):.4f}, IoU@3: {iou3/max(n,1)}")
 
-        mean_iou3 = iou3/n
+        mean_iou3 = iou3/max(n,1)
         print(f"Epoch {epoch}: IoU@3 {mean_iou3}")
 
         if mean_iou3 > self.best_iou3:
@@ -775,7 +781,7 @@ def train_segmentation():
         max_interactive_clicks=3,
     )
 
-    trainer.run(num_epochs=10)
+    trainer.run(num_epochs=20)
 
 
 if __name__ == "__main__":
