@@ -745,7 +745,7 @@ def train_segmentation():
     )
 
     trainset = CocoLvisDataset(
-        "./COCO_LVIS",
+        "/kaggle/input/datasets/viktorbah76/coco-hw-9/COCO_LVIS", 
         split="train",
         augmentator=train_augmentator,
         min_object_area=1000,
@@ -755,7 +755,7 @@ def train_segmentation():
     )
 
     valset = CocoLvisDataset(
-        "./COCO_LVIS",
+        "/kaggle/input/datasets/viktorbah76/coco-hw-9/COCO_LVIS",
         split="val",
         augmentator=val_augmentator,
         min_object_area=1000,
