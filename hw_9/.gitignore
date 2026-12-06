@@ -1,0 +1,8 @@
+COCO_LVIS/*
+__pycache__/*
+checkpoint.pt
+coco.tar.gz
+experiments/*
+utils/__pycache__/*
+test.py
+tests/*

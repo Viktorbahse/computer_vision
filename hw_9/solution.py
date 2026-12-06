@@ -12,6 +12,8 @@ from torch import nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 from torchvision import transforms
+from torchvision.models import convnext_tiny, ConvNeXt_Tiny_Weights
+from torchvision.models.segmentation.deeplabv3 import DeepLabV3, DeepLabHead
 from torchvision.models.mobilenetv3 import MobileNet_V3_Large_Weights
 from torchvision.models.segmentation import deeplabv3_mobilenet_v3_large
 from tqdm import tqdm
@@ -19,6 +21,7 @@ from tqdm import tqdm
 from utils.datasets import CocoLvisDataset
 from utils.misc import draw_points, draw_probmap, save_checkpoint
 from utils.points_sampler import MultiPointSampler
+from utils.clicker import Clicker
 
 
 class MyLoss(nn.Module):
@@ -33,6 +36,30 @@ class MyLoss(nn.Module):
         inter = (probs * targets).sum()
         temp_loss = 1.0 - (2*inter + (1e-6))/(probs.sum() + targets.sum() + (1e-6))
         return 0.5*(loss + temp_loss)
+
+
+class ConvNext(nn.Module):
+    def __init__(self):
+        super().__init__()
+        weights = ConvNeXt_Tiny_Weights.IMAGENET1K_V1
+        convnext = convnext_tiny(weights=weights)
+
+        self.feat = convnext.features
+
+        old = self.feat[0]
+        old_conv = old[0]
+        new_conv = nn.Conv2d(old_conv.in_channels+3, old_conv.out_channels, old_conv.kernel_size, stride=old_conv.stride, padding=old_conv.padding, bias=old_conv.bias is not None)
+
+        with torch.no_grad():
+            new_conv.weight[:,:old_conv.in_channels] = old_conv.weight
+            new_conv.weight[:, old_conv.in_channels:] = 0
+            if old_conv.bias is not None:
+                new_conv.bias[:] = old_conv.bias
+        self.feat[0] = nn.Sequential(new_conv, old[1])
+
+    def forward(self, x):
+        return {'out': self.feat(x)}
+
 
 class ISModel(nn.Module):
     # Your model should not have required parameters for init
@@ -55,6 +82,12 @@ class ISModel(nn.Module):
             use_disks=True,
         )
 
+        bacbone = ConvNext()
+        classifire = DeepLabHead(768, num_classes=1)
+
+        self.feature_extractor = DeepLabV3(bacbone, classifire)
+        self.feature_extractor.classifier[0].project[3] = nn.Identity()
+        '''
         weights = MobileNet_V3_Large_Weights.IMAGENET1K_V1 if pretrained else None
         self.feature_extractor = deeplabv3_mobilenet_v3_large(
             num_classes=1,
@@ -87,7 +120,7 @@ class ISModel(nn.Module):
 
         # Remove Dropout layer
         self.feature_extractor.classifier[0].project[3] = nn.Identity()
-
+        '''
         # Will be used in testing
         self.pred_thr = 0.5
 
@@ -95,7 +128,7 @@ class ISModel(nn.Module):
         for p in self.parameters():
             p.requires_grad = not freeze 
         if freeze:
-            for p in self.feature_extractor.backbone["0"][0].parameters():
+            for p in self.feature_extractor.backbone.feat[0].parameters():
                 p.requires_grad = True
             for p in self.feature_extractor.classifier.parameters():
                 p.requires_grad = True
@@ -411,7 +444,7 @@ class ISTrainer:
         for i, batch_data in enumerate(tbar):
             global_step = epoch * len(self.train_data) + i
 
-            loss, splitted_batch_data, outputs, _ = self.batch_forward(batch_data)
+            loss, splitted_batch_data, outputs = self.batch_forward(batch_data)
 
             self.optim.zero_grad()
             loss.backward()
@@ -438,29 +471,47 @@ class ISTrainer:
         if epoch % self.checkpoint_interval == 0:
             save_checkpoint(self.net, self.cfg.CHECKPOINTS_PATH, epoch=epoch)
 
+    def culculate_iou3(self, predictor, img, mask):
+        cliker = Clicker(gt_mask=mask)
+        pred_mask = np.zeros_like(mask)
+        with torch.no_grad():
+            predictor.set_input_image(img)
+            for _ in range(3):
+                cliker.make_next_click(pred_mask)
+                probs = predictor.get_prediction(cliker)
+                pred_mask = probs > 0.5
+        bool_mask = mask == 1
+        return (pred_mask & bool_mask).sum() / (pred_mask | bool_mask).sum()
+
+
     def validation(self, epoch):
         tbar = tqdm(self.val_data, ncols=100)
         self.net.eval()
+        predictor = Predictor(self.net, self.device)
         val_loss = 0
-        iou3_sum = 0
-        n_samples = 0
-
+        iou3 = 0
+        n = 0
         for i, batch_data in enumerate(tbar):
-            loss, _, _, batch_iou3 = self.batch_forward(
+            loss, _, _ = self.batch_forward(
                 batch_data,
                 validation=True,
             )
 
             val_loss += loss.item()
 
-            n = batch_data["images"].size(0)
-            iou3_sum += batch_iou3 * n
-            n_samples += n
+            imgs = batch_data["images"]
+            masks = batch_data["instances"]
+
+            for j in range(imgs.size(0)):
+                img = imgs[j,:3].detach().cpu().permute(1,2,0).numpy()
+                mask = masks[j,0].detach().cpu().numpy()
+                iou3+=self.culculate_iou3(predictor, img, mask)
+                n+=1
 
 
-            tbar.set_description(f"Epoch {epoch}, validation loss: {val_loss/(i + 1):.4f}, IoU@3: {iou3_sum/n_samples}")
+            tbar.set_description(f"Epoch {epoch}, validation loss: {val_loss/(i + 1):.4f}, IoU@3: {iou3/n}")
 
-        mean_iou3 = iou3_sum/n_samples
+        mean_iou3 = iou3/n
         print(f"Epoch {epoch}: IoU@3 {mean_iou3}")
 
         if mean_iou3 > self.best_iou3:
@@ -515,15 +566,7 @@ class ISTrainer:
             loss = self.instance_loss(output["instances"], batch_data["instances"])
             loss = torch.mean(loss)
 
-            iou3 = None
-            if validation:
-                pred = torch.sigmoid(output["instances"]) > 0.5
-                gt_bin = batch_data["instances"] > 0.5
-                inter = (pred & gt_bin).sum(dim=(1, 2, 3)).float()
-                union = (pred | gt_bin).sum(dim=(1, 2, 3)).float()
-                iou3 = (inter / union.clamp_min(1)).mean().item()
-
-        return loss, batch_data, output, iou3
+        return loss, batch_data, output
 
     def save_visualization(
         self,
@@ -675,6 +718,7 @@ def train_segmentation():
                 fill=0,
             ),
             RandomCrop(*input_size),
+            A.HorizontalFlip(p=0.5),
             A.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.05, p=0.5)
         ],
         p=1.0,
