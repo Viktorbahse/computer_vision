@@ -15,6 +15,8 @@ from torchvision.models import convnext_tiny, ConvNeXt_Tiny_Weights
 from torchvision.models.segmentation.deeplabv3 import DeepLabV3, DeepLabHead
 from torchvision.models.mobilenetv3 import MobileNet_V3_Large_Weights
 from torchvision.models.segmentation import deeplabv3_mobilenet_v3_large
+from torchvision.models import ResNet50_Weights
+from torchvision.models.segmentation import deeplabv3_resnet50
 from tqdm import tqdm
 
 from utils.datasets import CocoLvisDataset
@@ -41,28 +43,22 @@ class MyLoss(nn.Module):
         dice = 1.0-(2*(p_v*t_v).sum() + 1e-6)/(p_v.sum()+t_v.sum()+1e-6)
         return 0.5*(focal+dice)
 
-class ConvNext(nn.Module):
-    def __init__(self, pretrained = False):
+class ResNet(nn.Module):
+    def __init__(self, pretrained=False):
         super().__init__()
-        weights = ConvNeXt_Tiny_Weights.IMAGENET1K_V1 if pretrained else None
-        convnext = convnext_tiny(weights=weights)
+        weights = ResNet50_Weights.IMAGENET1K_V1 if pretrained else None
+        self.deeplab = deeplabv3_resnet50(num_classes=1, weights_backbone=weights)
+        self.backbone = self.deeplab.backbone
 
-        self.feat = convnext.features
-
-        old = self.feat[0]
-        old_conv = old[0]
-        new_conv = nn.Conv2d(old_conv.in_channels+3, old_conv.out_channels, old_conv.kernel_size, stride=old_conv.stride, padding=old_conv.padding, bias=old_conv.bias is not None)
-
+        old_conv = self.backbone.conv1
+        new_conv = nn.Conv2d(old_conv.in_channels + 3, old_conv.out_channels, kernel_size=old_conv.kernel_size, stride=old_conv.stride, padding=old_conv.padding, bias=False)
         with torch.no_grad():
-            new_conv.weight[:,:old_conv.in_channels] = old_conv.weight
-            new_conv.weight[:, old_conv.in_channels:] = 0
-            if old_conv.bias is not None:
-                new_conv.bias[:] = old_conv.bias
-        self.feat[0] = nn.Sequential(new_conv, old[1])
+            new_conv.weight[:, :old_conv.in_channels].copy_(old_conv.weight)
+            new_conv.weight[:, old_conv.in_channels:].zero_()
+        self.backbone.conv1 = new_conv
 
     def forward(self, x):
-        return {'out': self.feat(x)}
-
+        return {'out': self.backbone(x)['out']}
 
 class ISModel(nn.Module):
     # Your model should not have required parameters for init
@@ -85,10 +81,10 @@ class ISModel(nn.Module):
             use_disks=True,
         )
 
-        bacbone = ConvNext(pretrained)
-        classifire = DeepLabHead(768, num_classes=1)
+        backbone = ResNet(pretrained)
+        classifier = DeepLabHead(2048, num_classes=1)
 
-        self.feature_extractor = DeepLabV3(bacbone, classifire)
+        self.feature_extractor = DeepLabV3(backbone, classifier)
         self.feature_extractor.classifier[0].project[3] = nn.Identity()
         '''
         weights = MobileNet_V3_Large_Weights.IMAGENET1K_V1 if pretrained else None
@@ -127,11 +123,11 @@ class ISModel(nn.Module):
         # Will be used in testing
         self.pred_thr = 0.5
 
-    def freeze(self, freeze = True):
+    def freeze(self, freeze=True):
         for p in self.parameters():
-            p.requires_grad = not freeze 
+            p.requires_grad = not freeze
         if freeze:
-            for p in self.feature_extractor.backbone.feat[0].parameters():
+            for p in self.feature_extractor.backbone.conv1.parameters():
                 p.requires_grad = True
             for p in self.feature_extractor.classifier.parameters():
                 p.requires_grad = True
@@ -540,7 +536,15 @@ class ISTrainer:
                 if validation:
                     num_iters = 3
                 else:
-                    num_iters = random.randint(0, self.max_interactive_clicks)
+                    if epoch < 2:
+                        num_iters = random.randint(0, self.max_interactive_clicks)
+                    elif epoch < 4:
+                        num_iters = random.randint(1, self.max_interactive_clicks)
+                    elif epoch < 6:
+                        num_iters = random.randint(2, self.max_interactive_clicks)
+                    else:
+                        num_iters = random.randint(3, self.max_interactive_clicks)
+
 
                 for click_indx in range(num_iters):
                     if not validation:
@@ -749,7 +753,7 @@ def train_segmentation():
     )
 
     trainset = CocoLvisDataset(
-        "/kaggle/input/datasets/viktorbah76/coco-hw-9/COCO_LVIS", 
+        "./COCO_LVIS", 
         split="train",
         augmentator=train_augmentator,
         min_object_area=1000,
@@ -759,7 +763,7 @@ def train_segmentation():
     )
 
     valset = CocoLvisDataset(
-        "/kaggle/input/datasets/viktorbah76/coco-hw-9/COCO_LVIS",
+        "./COCO_LVIS",
         split="val",
         augmentator=val_augmentator,
         min_object_area=1000,
