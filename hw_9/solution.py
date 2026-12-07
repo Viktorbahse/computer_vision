@@ -48,17 +48,17 @@ class ResNet(nn.Module):
         super().__init__()
         weights = ResNet50_Weights.IMAGENET1K_V1 if pretrained else None
         self.deeplab = deeplabv3_resnet50(num_classes=1, weights_backbone=weights)
-        self.backbone = self.deeplab.backbone
+        self.body = self.deeplab.backbone 
 
-        old_conv = self.backbone.conv1
+        old_conv = self.body.conv1
         new_conv = nn.Conv2d(old_conv.in_channels + 3, old_conv.out_channels, kernel_size=old_conv.kernel_size, stride=old_conv.stride, padding=old_conv.padding, bias=False)
         with torch.no_grad():
             new_conv.weight[:, :old_conv.in_channels].copy_(old_conv.weight)
             new_conv.weight[:, old_conv.in_channels:].zero_()
-        self.backbone.conv1 = new_conv
+        self.body.conv1 = new_conv
 
     def forward(self, x):
-        return {'out': self.backbone(x)['out']}
+        return {'out': self.body(x)['out']}
 
 class ISModel(nn.Module):
     # Your model should not have required parameters for init
@@ -127,7 +127,7 @@ class ISModel(nn.Module):
         for p in self.parameters():
             p.requires_grad = not freeze
         if freeze:
-            for p in self.feature_extractor.backbone.conv1.parameters():
+            for p in self.feature_extractor.backbone.body.conv1.parameters():
                 p.requires_grad = True
             for p in self.feature_extractor.classifier.parameters():
                 p.requires_grad = True
