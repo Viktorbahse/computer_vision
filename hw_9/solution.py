@@ -707,7 +707,7 @@ def train_segmentation():
     cfg.device = torch.device("cuda")
 
     cfg.max_initial_points = 24
-    cfg.batch_size = 32
+    cfg.batch_size = 16
     cfg.val_batch_size = cfg.batch_size
 
     instance_loss = MyLoss()
@@ -723,11 +723,11 @@ def train_segmentation():
                 border_mode=cv2.BORDER_CONSTANT,
                 fill=0,
             ),
-            A.Affine(translate_percent=0.05, scale=0.1, rotate=15, p=1.0), 
+            #A.Affine(translate_percent=0.05, scale=0.1, rotate=15, p=1.0), 
             RandomCrop(*input_size),
             A.HorizontalFlip(p=0.5),
             A.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.05, p=0.5),
-            A.CoarseDropout((1, 4), (8, 32), (8, 32), p=0.2)
+            #A.CoarseDropout((1, 4), (8, 32), (8, 32), p=0.2)
         ],
         p=1.0,
     )
@@ -753,7 +753,7 @@ def train_segmentation():
     )
 
     trainset = CocoLvisDataset(
-        "./COCO_LVIS", 
+        "/kaggle/input/datasets/viktorbah76/coco-hw-9/COCO_LVIS", 
         split="train",
         augmentator=train_augmentator,
         min_object_area=1000,
@@ -763,7 +763,7 @@ def train_segmentation():
     )
 
     valset = CocoLvisDataset(
-        "./COCO_LVIS",
+        "/kaggle/input/datasets/viktorbah76/coco-hw-9/COCO_LVIS",
         split="val",
         augmentator=val_augmentator,
         min_object_area=1000,
