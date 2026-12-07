@@ -736,9 +736,11 @@ def train_segmentation():
                 border_mode=cv2.BORDER_CONSTANT,
                 fill=0,
             ),
+            A.ShiftScaleRotate(0.05, 0.1, 15),
             RandomCrop(*input_size),
             A.HorizontalFlip(p=0.5),
-            A.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.05, p=0.5)
+            A.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.05, p=0.5),
+            A.CoarseDropout((1, 4), (8, 32), (8, 32), p=0.2)
         ],
         p=1.0,
     )
@@ -764,7 +766,7 @@ def train_segmentation():
     )
 
     trainset = CocoLvisDataset(
-        "/kaggle/input/datasets/viktorbah76/coco-hw-9/COCO_LVIS", 
+        "./COCO_LVIS", 
         split="train",
         augmentator=train_augmentator,
         min_object_area=1000,
@@ -774,7 +776,7 @@ def train_segmentation():
     )
 
     valset = CocoLvisDataset(
-        "/kaggle/input/datasets/viktorbah76/coco-hw-9/COCO_LVIS",
+        "./COCO_LVIS",
         split="val",
         augmentator=val_augmentator,
         min_object_area=1000,
