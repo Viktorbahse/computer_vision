@@ -9,7 +9,6 @@ import numpy as np
 import torch
 from albumentations import Compose, DualTransform, PadIfNeeded, RandomCrop
 from torch import nn
-from torch.optim.swa_utils import AveragedModel
 from torch.utils.data import DataLoader
 from torchvision import transforms
 from torchvision.models import convnext_tiny, ConvNeXt_Tiny_Weights
@@ -43,9 +42,9 @@ class MyLoss(nn.Module):
         return 0.5*(focal+dice)
 
 class ConvNext(nn.Module):
-    def __init__(self):
+    def __init__(self, pretrained = False):
         super().__init__()
-        weights = ConvNeXt_Tiny_Weights.IMAGENET1K_V1
+        weights = ConvNeXt_Tiny_Weights.IMAGENET1K_V1 if pretrained else None
         convnext = convnext_tiny(weights=weights)
 
         self.feat = convnext.features
@@ -86,7 +85,7 @@ class ISModel(nn.Module):
             use_disks=True,
         )
 
-        bacbone = ConvNext()
+        bacbone = ConvNext(pretrained)
         classifire = DeepLabHead(768, num_classes=1)
 
         self.feature_extractor = DeepLabV3(bacbone, classifire)
@@ -415,13 +414,6 @@ class ISTrainer:
         self.optim = torch.optim.AdamW(self.net.parameters(), lr=3e-4)
         self.scaler = torch.amp.GradScaler("cuda", enabled=True) 
 
-        self.ema = AveragedModel(self.net, avg_fn=self.ema_avg, use_buffers=True).to(self.device)
-
-    def ema_avg(self, avg, cur, n):
-        if n<1000:
-            return cur
-        return 0.999 * avg + 0.001 * cur
-
     def run(self, num_epochs, validation=True):
         print(f"Total Epochs: {num_epochs}")
 
@@ -462,7 +454,6 @@ class ISTrainer:
             self.scaler.scale(loss).backward()
             self.scaler.step(self.optim)
             self.scaler.update()
-            self.ema.update_parameters(self.net)
             self.scheduler.step()
             train_loss += loss.item()
 
@@ -503,8 +494,8 @@ class ISTrainer:
 
     def validation(self, epoch):
         tbar = tqdm(self.val_data, ncols=100)
-        self.ema.eval()  
-        predictor = Predictor(self.ema, self.device)
+        self.net.eval()  
+        predictor = Predictor(self.net, self.device)
         iou3 = 0
         n = 0
         for i, batch_data in enumerate(tbar):
@@ -528,7 +519,7 @@ class ISTrainer:
         if mean_iou3 > self.best_iou3:
             self.best_iou3 = mean_iou3
             torch.save(
-                {"state_dict": self.ema.module.state_dict()},
+                {"state_dict": self.net.state_dict()},
                 str(self.cfg.CHECKPOINTS_PATH / "best_checkpoint.pt"),
             )
             print(f"New best_checkpoint.pt with IoU@3={mean_iou3:.4f}")
@@ -549,15 +540,7 @@ class ISTrainer:
                 if validation:
                     num_iters = 3
                 else:
-                    if epoch == 0:
-                        num_iters = random.randint(0, self.max_interactive_clicks)
-                    elif epoch<2:
-                        num_iters = random.randint(1, self.max_interactive_clicks)
-                    elif epoch<3:
-                        num_iters = random.randint(2, self.max_interactive_clicks)
-                    else:
-                        num_iters = 3
-
+                    num_iters = random.randint(0, self.max_interactive_clicks)
 
                 for click_indx in range(num_iters):
                     if not validation:
@@ -766,7 +749,7 @@ def train_segmentation():
     )
 
     trainset = CocoLvisDataset(
-        "./COCO_LVIS", 
+        "/kaggle/input/datasets/viktorbah76/coco-hw-9/COCO_LVIS", 
         split="train",
         augmentator=train_augmentator,
         min_object_area=1000,
@@ -776,7 +759,7 @@ def train_segmentation():
     )
 
     valset = CocoLvisDataset(
-        "./COCO_LVIS",
+        "/kaggle/input/datasets/viktorbah76/coco-hw-9/COCO_LVIS",
         split="val",
         augmentator=val_augmentator,
         min_object_area=1000,
