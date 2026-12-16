@@ -24,6 +24,7 @@ from utils.misc import draw_points, draw_probmap, save_checkpoint
 from utils.points_sampler import MultiPointSampler
 from utils.clicker import Clicker
 
+IMG_SIZE = 320
 
 class MyLoss(nn.Module):
     def __init__(self):
@@ -187,7 +188,7 @@ class Predictor:
         prev_size = input_image.shape[2:]
         input_image = torch.nn.functional.interpolate(
             input_image,
-            (400, 400),
+            (IMG_SIZE, IMG_SIZE),
             mode="bilinear",
             align_corners=True,
         )
@@ -195,8 +196,8 @@ class Predictor:
         # Scale clicks too
         for click in clicks_list:
             click.coords = (
-                click.coords[0] / (prev_size[0] / 400.0),
-                click.coords[1] / (prev_size[1] / 400.0),
+                click.coords[0] / (prev_size[0] / IMG_SIZE*1.0),
+                click.coords[1] / (prev_size[1] / IMG_SIZE*1.0),
             )
 
         prediction = self._get_prediction(input_image, [clicks_list])
@@ -691,7 +692,7 @@ class UniformRandomResize(DualTransform):
 
 
 def train_segmentation():
-    input_size = (400, 400)
+    input_size = (IMG_SIZE, IMG_SIZE)
     model = ISModel(pretrained=True)
 
     cfg = SimpleNamespace()
